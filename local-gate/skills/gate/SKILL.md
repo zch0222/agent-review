@@ -1,33 +1,49 @@
 ---
 name: gate
-description: "本地提交之后的评审关卡，只在用户手动运行时使用，不要自动调用。只读 git：定范围、判档、验证、单轮审查与复核，给出修复建议和报告；提交和推送留给用户。参数可以是 status、某个提交或 A..B 范围，后面可以跟一句改动意图。加 --dir <目录> 时每一步的结果写成文档、已有的文档直接接着用；再加 --role 只跑一个角色，用来在不同工具之间手动接力。"
+description: "本地评审关卡，只在用户手动运行时使用，不要自动调用。全程不做 git 写操作，也不要求先提交：审查已提交和未提交的改动，复核后写出修复交接单，由用户在另一个单独的会话里修复，再由校验员校验，没通过就接着修，直到通过。参数可以是 status、某个提交或 A..B 范围，后面可以跟一句改动意图；加 --skip-security 跳过安全审查。加 --dir <目录> 时每一步的结果写成文档、已有的文档直接接着用；再加 --role 只跑一个角色，用来在不同工具之间手动接力。"
 disable-model-invocation: true
-argument-hint: "[--dir <目录> [--role reviewer|security-reviewer|refuter]] [status | <提交> | <A..B>] [改动意图]"
+argument-hint: "[--skip-security] [--dir <目录> [--role reviewer|security-reviewer|refuter]] [status | <提交> | <A..B>] [改动意图]"
 ---
 
 # /gate：本地评审关卡
 
 - 本 skill 目录：`{{SKILL_DIR}}`
-- 辅助脚本：`"{{SH}}" "{{SKILL_DIR}}/scripts/gate-helper.sh" <子命令>`。在 PowerShell 里要在前面加 `&`。脚本只读 git，输出 `KEY=VALUE` 行。
+- 辅助脚本：`"{{SH}}" "{{SKILL_DIR}}/scripts/gate-helper.sh" <子命令>`。在 PowerShell 里要在前面加 `&`。脚本不改仓库（只用只读 git 命令），输出 `KEY=VALUE` 行。
 - 如果上面显示的还是 `{{SKILL_DIR}}` 这样的占位符（没有用安装脚本），就把它换成本 SKILL.md 所在的目录，`{{SH}}` 换成 `sh`。
+
+## 流程
+
+```text
+/gate [范围] [意图]   完整审查：定范围 → 判档 → 验证 → 审查（+ 安全审查，可跳过）→ 预检 → 复核 → 报告
+                      有要修的问题：写第 1 轮修复交接单，到此为止
+（用户：在另一个单独的会话里按交接单修复；只改工作区，不提交）
+/gate                 修复校验：验证 → 校验员 → 通过就结束
+                      没通过：写下一轮交接单，用户接着修，再运行 /gate …… 直到通过
+（用户：通过之后自己决定要不要提交）
+```
+
+只有四个角色：审查员 `gate-reviewer`、安全审查员 `gate-security-reviewer`、复核员 `gate-refuter`、校验员 `gate-verifier`。你负责编排，不改代码。
 
 ## 铁律
 
-1. 全程只用只读 git 命令：diff、show、log、blame、rev-parse、rev-list、merge-base、patch-id、archive、status。不做 commit、push、pull、fetch、merge、rebase、reset、checkout、switch、stash、tag、add、restore、cherry-pick、revert，也不创建、删除或改名分支。需要这些操作才能继续时，停下来告诉用户。
-2. 启动每个子代理时，都把第 1 条写进它的任务说明。
-3. 不调用其他 skill；需要独立审查时只启动子代理。
-4. 只在用户明确运行本 skill 时执行。
-5. 模型调用不超过上限：T0 为 0；T1 为审查 1 + 复核最多 1；T2 再加复查最多 1；T3 为审查和安全审查并行 2 + 复核最多 1 + 复查最多 1。接力模式按任务计：接力目录里已封存的角色文档算作已经调用过；文档已经 `done` 的角色要重跑，先问用户。
+1. 全程不做 git 写操作，只用只读命令：diff、show、log、blame、rev-parse、rev-list、merge-base、patch-id、cat-file、ls-files、archive、status，以及不带 `-w` 的 hash-object。不做 commit、push、pull、fetch、merge、rebase、reset、checkout、switch、stash、tag、add、rm、mv、restore、clean、cherry-pick、revert，也不创建、删除或改名分支。需要这些操作才能继续时，停下来告诉用户。
+2. 不要求提交：审查范围可以包含未提交的改动，修复也留在工作区里校验。不要为了让流程继续而要求用户提交，也不要替用户提交。
+3. 你不改代码：修复由用户在另一个单独的会话里完成，交接单里同样写明只改工作区、不做 git 操作。
+4. 启动每个子代理时，都把第 1 条写进它的任务说明。
+5. 不调用其他 skill；需要独立审查或校验时只启动子代理。
+6. 只在用户明确运行本 skill 时执行。
+7. 模型调用：完整审查 T0 为 0；T1 起为审查 1，加安全审查 1（需要且没被跳过时），加复核最多 1。之后每轮修复校验最多 1 次（校验员），轮数不设上限，每一轮都由用户修完之后触发。接力模式按任务计：接力目录里已封存的角色文档算作已经调用过；文档已经 `done` 的角色要重跑，先问用户。
 
 ## 参数
 
-- 不带参数：审查默认范围（上次通过之后的本地提交）。
+- 不带参数：默认范围是上次通过之后的提交，加上工作区里还没提交的改动（包括未跟踪的新文件）。上次结论是"待修复"时，改为修复校验。
 - `status`：只看状态，见"status 模式"。
-- 提交号，或 `分支~n` 之类：只审这一个提交。
+- 提交号，或 `分支~n` 之类：只审这一个提交（只看提交里的内容）。
 - `A..B`：审这个范围。
+- `--skip-security`：跳过安全审查员，即使按规则需要。用户在流程中途说"跳过安全审查"也一样。报告里写明"安全审查：用户跳过"。
 - `--dir <目录>`：接力模式，见"接力模式"。每一步的结果写成文档放进这个目录，目录里已有的文档直接拿来用。
-- `--role <角色>`：只跑一个角色，必须同时给 `--dir`（没给就先问用户要目录）。角色是 `reviewer`（审查员）、`security-reviewer`（安全审查员）、`refuter`（复核员）。
-- 其余文字是这次改动的意图。没有意图就先问用户要一句话；接力目录里已有任务时，用任务单里的意图。
+- `--role <角色>`：只跑一个角色，必须同时给 `--dir`（没给就先问用户要目录）。角色是 `reviewer`（审查员）、`security-reviewer`（安全审查员）、`refuter`（复核员）。校验员不单独跑：修复校验每一轮都很小，在哪个工具里运行本 skill，校验员就在哪个工具里跑。
+- 其余文字是这次改动的意图。没有意图就先问用户要一句话；接力目录里已有任务时用任务单里的意图；修复校验沿用上次报告里的意图。
 
 ## 步骤
 
@@ -40,34 +56,38 @@ argument-hint: "[--dir <目录> [--role reviewer|security-reviewer|refuter]] [st
 | MODE | 含义 | 做法 |
 |---|---|---|
 | `full` | 完整审查 | 继续第 2 步 |
-| `recheck` | 上次结论是"待修复"，修复已经提交 | 按"复查模式"处理 |
-| `recheck_pending` | 上次结论是"待修复"，但修复还没提交 | 告诉用户先提交修复，结束 |
-| `verify_only` | 同步远端后提交号变了，但内容都审过 | 只跑第 3 步验证；通过就运行 `mark-pass PASS_FROM TARGET`，结束 |
-| `already_passed` | 最新提交已经通过 | 告诉用户，结束 |
+| `fix_check` | 上次结论是"待修复"，工作区或新提交里已经有了改动 | 按"修复校验"处理 |
+| `fix_pending` | 上次结论是"待修复"，但代码和交接单写出时一样 | 把交接单（`HANDOFF`）的全文和路径给用户：在另一个单独的会话里按它修复，改完再运行本 skill；结束 |
+| `verify_only` | 同步远端后提交号变了，但内容都审过，也没有未提交的改动 | 只跑第 3 步验证；通过就运行 `mark-pass PASS_FROM TARGET`，结束 |
+| `already_passed` | 现在的内容（包括未提交的改动）已经通过 | 告诉用户，结束 |
 
-同时记下 `BASE`、`TARGET`、`PASS_FROM`、`COMMITS`、`FILES`、`LINES`、`READ_FROM`、`STATE_DIR`、`PROFILE`、`PROFILE_EXISTS`。
+同时记下 `BASE`、`TARGET`、`PASS_FROM`、`WORKTREE`、`UNTRACKED_LIST`、`COMMITS`、`FILES`、`LINES`、`READ_FROM`、`STATE_DIR`、`PROFILE`、`PROFILE_EXISTS`。输出里有 `PROMOTED` 时，说明之前通过的未提交改动已经被用户提交，脚本补上了通过记录。
 
-- 审查范围就是 `git diff BASE TARGET`。`READ_FROM=worktree` 时直接读工作区文件，否则用 `git show TARGET:<路径>`。
+- 审查范围：`WORKTREE=no` 时是 `git diff BASE TARGET`。`WORKTREE=yes` 时 `TARGET` 是 `WORKTREE`，范围包含未提交的改动：用 `git diff BASE` 和工作区比，`UNTRACKED_LIST` 里的未跟踪文件整份都算新增。
+- `READ_FROM=worktree` 时直接读工作区文件，否则用 `git show TARGET:<路径>`。
 - `PROFILE_EXISTS=no`：运行 `profile-init` 生成项目规则，和用户一起把 `checks` 改成这个项目真实的命令后再继续。
-- `LINES` 扣掉 `skip_paths` 和生成文件后，仍然超过 `split_over_lines` 时：`COMMITS` 大于 1 就按提交分段审（每段是 `<提交>^ <提交>`）；单个提交就超过的，提醒用户拆分。用户坚持就继续，并把人工档位提一级。
+- `LINES` 扣掉 `skip_paths` 和生成文件后，仍然超过 `split_over_lines` 时：能分段就分段审，每个提交一段（`<提交>^ <提交>`），未提交的改动单独一段（`HEAD WORKTREE`）；只有一段就超过的，提醒用户拆分。用户坚持就继续，并把人工档位提一级。
+- `UNTRACKED_LIST` 里明显有不该审的文件（构建产物、依赖目录）时，提醒用户检查 `.gitignore`，审查时按 `skip_paths` 跳过它们。
 
 ### 2. 判档
 
 按项目规则的 `tiers` 判档：命中 T3 路径就是 T3；命中 T2 路径至少是 T2；所有文件都匹配 `T0_only_if_all_match` 才是 T0；其余是 T1。你可以因为语义风险升档（例如改了所有用户都会走到的默认值），要写明理由；不能降档。
 
+同时决定要不要安全审查：T3，或者改动涉及输入处理、权限、密钥、依赖时需要。用户要求跳过时不跑（见参数），报告里写明。
+
 ### 3. 验证
 
-- `READ_FROM=worktree` 就在仓库根目录跑。否则先运行 `export TARGET <临时目录>` 导出代码，在那里跑（需要先装依赖）。
+- `READ_FROM=worktree` 就在仓库根目录跑，未提交的改动也在验证范围内。否则先运行 `export TARGET <临时目录>` 导出代码，在那里跑（需要先装依赖）。临时目录要放在仓库外，否则会被当成未提交的改动。
 - 按档位执行 `checks`：T0 跑 `fast`；T1 跑 `fast`、`build`、`test_related`（`{files}` 换成改动的文件）；T2/T3 跑 `fast`、`build`、`test_full`。T2/T3 的行为变更还要实际运行或复现一次，T3 再加失败路径。
 - 每条命令和原始输出都写进报告，不要转述；输出太长就保留开头和结尾。
-- 有命令失败：结论是 `verify_failed`，跳到第 8 步写报告，然后结束。
+- 有命令失败：结论是 `verify_failed`，跳到第 8 步写报告，然后结束。用户修好之后再运行本 skill，会重新完整审查。
 
 ### 4. 审查（T0 跳过）
 
-按"启动独立角色"启动审查员 `gate-reviewer`。T3，或者改动涉及输入处理、权限、密钥、依赖时，同时启动安全审查员 `gate-security-reviewer`，两个并行。只传给它们这些内容：
+按"启动独立角色"启动审查员 `gate-reviewer`。需要安全审查且用户没有跳过时，同时启动安全审查员 `gate-security-reviewer`，两个并行。只传给它们这些内容：
 
 - 铁律第 1 条；
-- `BASE` 和 `TARGET`，让它自己运行 `git diff BASE TARGET`；
+- 读改动的方式：`git diff BASE TARGET`；`WORKTREE=yes` 时是 `git diff BASE`，再加上 `UNTRACKED_LIST`；
 - 读代码的方式（工作区，或 `git show TARGET:<路径>`）；
 - 改动意图；
 - 项目规则文件的路径。
@@ -76,16 +96,16 @@ argument-hint: "[--dir <目录> [--role reviewer|security-reviewer|refuter]] [st
 
 ### 5. 规则预检
 
-把审查员和安全审查员报的每条 Pre-existing 的位置交给 `in-changed BASE TARGET <文件:行> ...`。结果是 `changed` 的，改成 Important 候选。
+把审查员和安全审查员报的每条 Pre-existing 的位置交给 `in-changed BASE TARGET <文件:行> ...`（`TARGET` 是 `WORKTREE` 时照写）。结果是 `changed` 的，改成 Important 候选。
 
 ### 6. 复核
 
 把全部候选（Important、Nit、Pre-existing，包括安全审查员报的）一次交给复核员 `gate-refuter`；一条候选都没有就跳过。复核员会核对级别，把标低的升为 Important，并对每条 Important 给出 CONFIRMED / REFUTED / UNSURE。
 
-### 7. 修复
+### 7. 修复交接
 
-- 同时满足下面三条时，把 CONFIRMED 问题的修复写进工作区：项目规则里 `fix_mode: apply`；`TARGET` 就是 `HEAD`；`READ_FROM=worktree`。能补回归测试就补上，然后重跑第 3 步的验证。不暂存、不提交。
-- 不满足时，只按 `{{SKILL_DIR}}/templates/handoff.md` 写修复交接单。
+- 有 CONFIRMED 时，按 `{{SKILL_DIR}}/templates/handoff.md` 写第 1 轮修复交接单，存到 `report-path` 给出的 `HANDOFF`，报告里也附上全文。
+- 不要自己修，也不要启动子代理去修：修复交给用户在另一个单独的会话里完成。
 - 你认为某条 CONFIRMED 不成立时，不要自己驳回：写明反证，交给用户决定。
 
 ### 8. 报告与记录
@@ -98,50 +118,65 @@ argument-hint: "[--dir <目录> [--role reviewer|security-reviewer|refuter]] [st
   {
     "result": "needs_fix",
     "mode": "full",
+    "round": 1,
     "tier": "T2",
     "base": "<BASE>",
-    "target": "<TARGET>",
+    "target": "<TARGET，可能是 WORKTREE>",
+    "pass_from": "<PASS_FROM>",
     "report": "<报告路径>",
+    "handoff": "<HANDOFF；没有交接单就写空字符串>",
+    "relay": "<接力目录；不是接力模式就写空字符串>",
     "time": "<NOW>"
   }
   ```
 
-- 结论是 `pass` 时运行 `mark-pass PASS_FROM TARGET`。
-- 没有升级的 Pre-existing 追加到 `BACKLOG`。
-- 在 `LOG` 里追加一行 JSON，字段：`time`、`tier`、`mode`、`result`、`llm_calls`、`important`、`upgraded`、`refuted`、`unsure`、`fixed`、`dismissed`。
+  `round`：结论是 `needs_fix` 时写交接单的轮次（完整审查之后是 1），其他结论写刚做完的轮次（完整审查是 0）。
 
-### 9. 人工确认
+- 结论是 `needs_fix` 时运行 `save-state`：它记下这次审查时的工作区，修复校验拿它和修好之后的工作区对比。
+- 结论是 `pass` 时运行 `mark-pass PASS_FROM TARGET`。`TARGET` 是 `WORKTREE` 时照写：脚本会记下这份未提交的内容，等用户提交之后自动认出来。
+- 没有升级的 Pre-existing 追加到 `BACKLOG`。
+- 在 `LOG` 里追加一行 JSON，字段：`time`、`tier`、`mode`、`round`、`result`、`llm_calls`、`security`（`yes` / `no` / `skipped`）、`important`、`upgraded`、`refuted`、`unsure`、`dismissed`。
+
+### 9. 人工确认与交给用户
 
 按档位请用户确认（T0 跳过）：T1 读报告；T2 看审查员建议的最多 3 处；T3 关键部分逐行读，并确认回滚办法。
 
-- 用户对 UNSURE 或有异议的问题做出裁决后，按裁决更新报告、`last.json` 和结论；改成 `pass` 时运行 `mark-pass PASS_FROM TARGET`。
+- 用户对 UNSURE 或有异议的问题做出裁决后，按裁决更新报告、`last.json` 和结论：改成 `pass` 时运行 `mark-pass PASS_FROM TARGET`；要修的写进交接单，改成 `needs_fix`，运行 `save-state`。
 - 用户驳回某条发现时，问要不要把它写进项目规则的 `do_not_report`。
-- 最后提醒用户：提交由他自己或新会话完成；修复提交后再运行一次本 skill 复查。
+- 结论是 `needs_fix` 时，把交接单全文和路径交给用户，并告诉用户：开一个新的、单独的会话（哪个工具都可以），把交接单交给它修复；修复只改工作区，不提交；修完回到这里说一声，或者在任何装了本 skill 的会话里再运行一次本 skill，就会进入修复校验。
+- 结论是 `pass` 时告诉用户：提交与否由用户决定，本流程不做 git 操作；提交之后再运行一次本 skill，会认出这份通过的内容，只补记录，不调用模型。
 
-## 复查模式（MODE=recheck）
+## 修复校验（MODE=fix_check）
 
-- 范围是"上次审查的版本 → HEAD"，也就是修复带来的差异。
-- 照跑第 3 步验证。
-- 从 `last.json` 指向的报告里取出上次的问题列表。
-- T2/T3 且修复差异较大（超过几十行，或者动了问题位置以外的地方）时，以复查模式启动一次 `gate-reviewer`，只传上次的问题列表和修复差异；其他情况把修复差异直接给用户看。
-- 仍有问题：结论 `needs_decision`，不再加审查轮次。没有问题：结论 `pass`，运行 `mark-pass PASS_FROM TARGET`。
+用户按交接单修完之后运行本 skill，或者回到原来的会话说修好了（这时从第 1 步重新开始，`range` 会给出 `fix_check`）。每一轮：
+
+1. 从 `range` 的输出里取：`ROUND`（第几轮修复）、`HANDOFF`（这一轮的交接单）、`FIX_DIFF`（修复差异文件：从交接单写出时的工作区到现在的工作区，包含未提交的改动和期间的新提交）、`FIX_FILES`、`FIX_LINES`、`LAST_TIER`（档位沿用它）、`LAST_REPORT`（意图和前几轮的结果取自这里）、`RELAY`。修复差异明显超出交接单涉及的范围时，提醒用户里面可能混进了别的改动。
+2. 照跑第 3 步验证，在工作区跑。有命令失败时，这一轮不通过，失败的命令和输出写进下一轮交接单；校验员照常启动。
+3. 启动校验员 `gate-verifier`，只传：铁律第 1 条；交接单的路径和全文；`FIX_DIFF` 的路径；读代码的方式（工作区）；改动意图；项目规则文件的路径；前几轮已经解决的问题（第 2 轮起才有）。不要把你自己的推理传给它。
+4. 结论：
+   - `pass`：交接单里每一条都已解决，没有新问题，验证也通过。
+   - `needs_fix`：有未解决或部分解决的问题，校验员报了新问题，或者验证失败。按模板写第 `ROUND+1` 轮交接单，只列这些问题和失败的验证命令。
+   - `needs_decision`：只剩校验员拿不准的 UNSURE。请用户裁决：算解决的按 `pass` 处理；要修的写进下一轮交接单，按 `needs_fix` 处理。
+5. 按第 8 步写报告和记录：模式写 `fix_check` 和轮次，`base`、`pass_from` 沿用 `range` 的输出；`pass` 时运行 `mark-pass PASS_FROM TARGET`，`needs_fix` 时运行 `save-state`。`RELAY` 不为空时，报告写完后再运行 `relay-seal <RELAY> report <报告路径>`，并在 `last.json` 里保留 `relay`。`LOG` 那行的字段换成：`time`、`tier`、`mode`、`round`、`result`、`llm_calls`、`resolved`、`unresolved`、`new`、`unsure`。
+6. 按第 9 步收尾：`needs_fix` 就把新一轮交接单交给用户，请用户在单独的会话里接着修（还用原来那个修复会话，或者新开一个都行），修完再运行本 skill；`pass` 时 T2/T3 请用户看一眼修复差异，T3 再确认回滚办法。
+
+轮数不设上限：没通过就进入下一轮，直到通过。用户想先停下时，结论保持 `needs_fix`，之后随时运行本 skill 接着校验。想放弃这次修复、重新完整审查时，给出明确的提交或范围运行本 skill。
 
 ## status 模式
 
-运行 `status`，用中文简要告诉用户：上次结论（`LAST_RESULT`）、最新提交是否已通过（`HEAD_PASSED`）、下次运行会做什么（`NEXT_MODE`）、还有几个提交没审（`UNREVIEWED_COMMITS`）。不启动子代理，不跑验证。
+运行 `status`，用中文简要告诉用户：上次结论（`LAST_RESULT`；待修复时还有第几轮 `LAST_ROUND` 和交接单 `HANDOFF`）、最新提交是否已通过（`HEAD_PASSED`）、有没有未提交的改动以及它们是否已通过（`WORKTREE_CLEAN`、`WORKTREE_PASSED`）、下次运行会做什么（`NEXT_MODE`）、还有几个提交没审（`UNREVIEWED_COMMITS`）。不启动子代理，不跑验证。
 
 带 `--dir` 时改为运行 `relay <目录>`，告诉用户范围、档位、各文档的状态和下一步（见"下一步"表）。
 
 ## 接力模式（--dir）
 
-用来在不同工具或会话之间手动接力，比如在 Codex 里只跑审查员，再到 Claude Code 里复核并完成报告。每一步的结果写成文档放进用户给的接力目录，下一步从文档接着做。一个接力目录只对应一个审查范围，新的范围换一个目录。
+用来在不同工具或会话之间手动接力完整审查，比如在 Codex 里只跑审查员，再到 Claude Code 里复核并完成报告。每一步的结果写成文档放进用户给的接力目录，下一步从文档接着做。一个接力目录只对应一个审查范围，新的范围换一个目录。之后的修复校验不用另外的目录：记录在 `.git/agent-review/` 里，在这台电脑、这个工作区的任何工具里运行本 skill 都可以，每一轮的报告会同步到目录里的 `report.md`。
 
 | 文件 | 内容 | 由谁写 |
 |---|---|---|
-| `task.md` | 任务单：范围（完整提交号）、档位、是否需要安全审查、意图 | `relay-init` 生成，你补上意图 |
+| `task.md` | 任务单：范围、档位、安全审查（`yes` 需要 / `no` 不需要 / `skipped` 需要但用户跳过）、意图。范围包含未提交的改动时 `target` 是 `WORKTREE`，`state` 是这份内容的指纹 | `relay-init` 生成，你补上意图 |
 | `reviewer.md`、`security-reviewer.md`、`refuter.md` | 角色的完整结果 | 跑这个角色的会话，格式见 `{{SKILL_DIR}}/templates/relay-doc.md` |
-| `report.md` | 最终报告的副本 | 完成流程的会话 |
-| `previous-report.md` | 上次的报告，只有复查任务有 | `relay-init` 复制 |
+| `report.md` | 最新报告的副本：完成流程时写入，之后每轮修复校验更新 | 完成流程或修复校验的会话 |
 
 角色文档写好后运行 `relay-seal <目录> <角色>` 封存，报告副本用 `relay-seal <目录> report <报告路径>`。脚本会补上范围和它依据的文档，并检查结果是否完整；报错时按提示改好再封存。没封存的文档不算数。
 
@@ -149,18 +184,18 @@ argument-hint: "[--dir <目录> [--role reviewer|security-reviewer|refuter]] [st
 
 运行 `relay <目录>`（新建任务时把提交或范围加在后面），按 `TASK` 处理：
 
-- `missing`：还没有任务。按第 1 步处理 `MODE`、`PROFILE_EXISTS` 和分段：只有 `full` 和 `recheck` 继续；要分段审时，告诉用户每段用一个接力目录。照第 2 步判档（复查任务沿用 `last.json` 里上次的档位），并决定要不要安全审查员，然后运行 `relay-init <目录> <档位> <yes|no> [提交 | A..B]`，再把 task.md 里的 `TODO-INTENT` 换成意图、`TODO-TIER-REASON` 换成判档理由。
+- `missing`：还没有任务。按第 1 步处理 `MODE`、`PROFILE_EXISTS` 和分段：只有 `full` 继续（`fix_check`、`fix_pending` 说明上次的修复还没校验完：告诉用户先运行本 skill 校验，或者给出明确的范围）；要分段审时，告诉用户每段用一个接力目录。照第 2 步判档并决定安全审查，然后运行 `relay-init <目录> <档位> <yes|no|skip> [提交 | A..B]`（`skip`：需要安全审查但用户要跳过），再把 task.md 里的 `TODO-INTENT` 换成意图、`TODO-TIER-REASON` 换成判档理由。范围包含未提交的改动时，接力目录必须在工作区外（或者被 git 忽略），否则 `relay-init` 会报错。
 - `incomplete`：补全 task.md 里的 `tier`、`security`、意图或判档理由。
-- `ready`：范围、档位和意图都以 task.md 为准，不再判档；参数里的意图和它不同时告诉用户。需要升档时改 task.md 的 `tier`、`security` 行，只能升。
+- `ready`：范围、档位和意图都以 task.md 为准，不再判档；参数里的意图和它不同时告诉用户。需要升档时改 task.md 的 `tier`、`security` 行，只能升。用户要跳过安全审查时，把 `security` 改成 `skipped`（安全审查文档已经 `done` 时不用改，照常使用）。
 
-其余输出（`BASE`、`TARGET`、`READ_FROM`、`PROFILE` 等）和 `range` 的含义相同。`DOC_<角色>` 是各文档的状态：`done` 可以直接用；`missing` 还没有；`stale` 是它依据的文档后来变了，要重跑；`invalid` 时把 `_NOTE` 里的原因告诉用户，问是重跑还是由用户修好文档。`CANDIDATES` 是审查文档里的候选总数，`NEXT` 是下一步，`WARNING` 要转告用户。
+其余输出（`BASE`、`TARGET`、`WORKTREE`、`READ_FROM`、`PROFILE` 等）和 `range` 的含义相同。`STATE` 只在任务包含未提交的改动时出现：`same` 表示工作区和创建任务时一样；`changed` 表示变了，不能再跑角色或完成流程。`DOC_<角色>` 是各文档的状态：`done` 可以直接用；`missing` 还没有；`stale` 是它依据的文档后来变了，要重跑；`invalid` 时把 `_NOTE` 里的原因告诉用户，问是重跑还是由用户修好文档。`CANDIDATES` 是审查文档里的候选总数，`NEXT` 是下一步，`WARNING` 要转告用户。
 
 ### 只跑一个角色（--role）
 
-1. 读取接力目录。这个角色的文档是 `done` 或 `invalid` 时先问用户是否重跑，重跑后依赖它的文档会变成 `stale`；是 `stale` 就直接重跑。
+1. 读取接力目录。`STATE=changed` 时角色文档已经不能封存：按"下一步"表里 `changed` 那一行告诉用户，然后结束。`NEXT` 是 `fix` 或 `done` 时审查已经完成：告诉用户，问是否还要重跑这个角色。这个角色的文档是 `done` 或 `invalid` 时先问用户是否重跑，重跑后依赖它的文档会变成 `stale`；是 `stale` 就直接重跑。
 2. 只启动这一个角色：
-   - 审查员、安全审查员：T0 任务先问用户是否照跑。按第 4 步启动。复查任务（`MODE=recheck`）只有审查员这一步：按复查模式启动，上次的问题列表取自 `PREVIOUS_REPORT`（是 `missing` 时问用户要上次的报告）。
-   - 复核员：需要的审查文档都要是 `done`（审查员；`SECURITY=yes` 时还有安全审查员），缺了就告诉用户先跑哪个角色，然后结束。`CANDIDATES=0` 时不用复核，告诉用户直接完成流程。否则按第 5、6 步：取出所有 `done` 的审查文档里的全部候选，预检之后一次交给复核员。
+   - 审查员、安全审查员：T0 任务先问用户是否照跑。按第 4 步启动。`SECURITY=skipped` 时用户仍然可以要求跑安全审查员，文档封存后照常使用。
+   - 复核员：审查员文档要是 `done`；`SECURITY=yes` 时安全审查员文档也要是 `done`，缺了就告诉用户：先跑安全审查员，或者加 `--skip-security` 跳过（你把 task.md 的 `security` 改成 `skipped`）。`CANDIDATES=0` 时不用复核，告诉用户直接完成流程。否则按第 5、6 步：取出所有 `done` 的审查文档里的全部候选，预检之后一次交给复核员。
 3. 按模板写文档，然后封存。
 4. 告诉用户：文档路径、一行结果摘要、下一步。
 
@@ -171,8 +206,10 @@ argument-hint: "[--dir <目录> [--role reviewer|security-reviewer|refuter]] [st
 | `NEXT` | 告诉用户 |
 |---|---|
 | `reviewer`、`security-reviewer`、`refuter` | 运行 `--role <这个角色> --dir <目录>` |
-| `finish` | 运行 `--dir <目录>`：验证、修复、报告和记录 |
+| `finish` | 运行 `--dir <目录>`：验证、报告、交接单和记录 |
+| `fix` | 审查已经完成，结论是待修复：在另一个单独的会话里按交接单修复，然后运行本 skill 校验（带不带 `--dir` 都可以） |
 | `done` | 已经完成，结论在目录里的 report.md |
+| `changed` | 工作区在创建任务之后变了：换一个新的接力目录重新开始，或者把工作区改回创建任务时的样子 |
 | `init` | 目录里还没有任务：用 `--role reviewer --dir <目录>` 开始，或者用 `--dir <目录>` 跑完整流程 |
 | `task` | 先补全 task.md |
 | `none` | 没有需要审查的内容，原因见 `MODE` |
@@ -181,12 +218,11 @@ argument-hint: "[--dir <目录> [--role reviewer|security-reviewer|refuter]] [st
 
 ### 完成流程（只给 --dir）
 
-读取接力目录后照常走第 3–9 步（复查任务走复查模式），差别是：
+读取接力目录后按 `NEXT`：`fix` 就按"修复校验"处理（运行 `range`，和不带 `--dir` 一样）；`changed` 就告诉用户，然后结束；其余照常走第 3–9 步，差别是：
 
-- 审查、安全审查、复核：文档是 `done` 就直接用它的结果，不再启动角色（T0 任务里有审查文档时，它的候选也照常复核）；缺的、`stale` 的照常启动，结果写成文档并封存。
+- 审查、安全审查、复核：文档是 `done` 就直接用它的结果，不再启动角色（T0 任务里有审查文档时，它的候选也照常复核）；缺的、`stale` 的照常启动，结果写成文档并封存。`SECURITY` 不是 `yes` 时，没有安全审查文档也可以完成。
 - 预检：复核文档已经是 `done` 时跳过，预检结果在复核文档里。
-- 复查任务：审查员文档是 `done` 就把它当作窄复查的结果；上次的问题列表取自 `PREVIOUS_REPORT`。
-- 报告：模型调用次数把目录里的文档算进去，并写明每个角色由哪个工具执行。写完报告就封存副本；人工裁决改了结论后再封存一次。`LOG` 那行再加 `relay`（接力目录）和 `by`（各角色由哪个工具执行，例如 `{"reviewer": "Codex", "refuter": "Claude Code"}`）。
+- 报告：模型调用次数把目录里的文档算进去，并写明每个角色由哪个工具执行。写完报告就封存副本；人工裁决改了结论后再封存一次。`last.json` 的 `relay` 写接力目录（`RELAY_DIR`），`LOG` 那行再加 `relay` 和 `by`（各角色由哪个工具执行，例如 `{"reviewer": "Codex", "refuter": "Claude Code"}`）。
 - `NEXT=done`：目录里已经有最新的报告。告诉用户结论，问要不要重新完成。
 
 ### 独立性
@@ -195,11 +231,11 @@ argument-hint: "[--dir <目录> [--role reviewer|security-reviewer|refuter]] [st
 
 ## 启动独立角色
 
-角色提示在 `{{SKILL_DIR}}/roles/`：`reviewer.md`、`refuter.md`、`security-reviewer.md`。
+角色提示在 `{{SKILL_DIR}}/roles/`：`reviewer.md`、`security-reviewer.md`、`refuter.md`、`verifier.md`。
 
 | 环境 | 启动方式 |
 |---|---|
-| Claude Code | Agent 工具，`subagent_type` 用 `gate-reviewer`、`gate-refuter`、`gate-security-reviewer` |
+| Claude Code | Agent 工具，`subagent_type` 用 `gate-reviewer`、`gate-security-reviewer`、`gate-refuter`、`gate-verifier` |
 | Codex | 用 `spawn_agent` 启动自定义 agent `gate-reviewer` 等（定义在 `~/.codex/agents/`），`wait_agent` 取结果后 `close_agent` |
 | Kimi Code | Agent 工具，选自定义 agent `gate-reviewer` 等 |
 | ZCode | 子代理工具，选自定义 agent `gate-reviewer` 等 |

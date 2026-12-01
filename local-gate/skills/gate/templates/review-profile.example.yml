@@ -1,7 +1,6 @@
 # /gate 项目规则（每个仓库一份）：~/.agent-review/profiles/<仓库目录名>.yml
 # 第一次在某个仓库运行 /gate 时从这个示例生成。请把 checks 改成项目真实的命令。
-
-fix_mode: apply                  # apply：审查目标是 HEAD 且工作区干净时，把修复写进工作区（不暂存、不提交）；report：只写交接单
+# 修复不由 /gate 完成：它只写修复交接单，由你在另一个单独的会话里修，再由校验员校验。
 
 checks:                          # 验证步骤固定执行，原样记录输出；用不到的项留空字符串
   fast: ["npm run lint", "npm run typecheck"]
