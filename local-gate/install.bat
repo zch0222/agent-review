@@ -15,7 +15,7 @@ set "HERE=%~dp0"
 if "%HERE:~-1%"=="\" set "HERE=%HERE:~0,-1%"
 set "SKILL_SRC=%HERE%\skills\gate"
 set "SUB_SRC=%HERE%\subagents"
-set "ROLES=reviewer refuter security-reviewer"
+set "ROLES=reviewer refuter security-reviewer verifier"
 set "MARK=.local-gate-install"
 set "ALL_TARGETS=claude codex kcode zcode deepseek"
 rem Codex, Kimi Code, ZCode and DeepSeek Harness all read ~/.agents/skills,
@@ -140,7 +140,7 @@ for %%A in (!LIST!) do (
   )
 )
 echo.
-echo Done. Commit locally, then run the skill by hand in your tool.
+echo Done. Run the skill by hand in your tool - nothing has to be committed first.
 echo The first run creates %USERPROFILE%\.agent-review\profiles\[repo].yml - fill in its checks.
 exit /b 0
 

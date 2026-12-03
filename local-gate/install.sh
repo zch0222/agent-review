@@ -12,7 +12,7 @@ set -u
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SKILL_SRC="$HERE/skills/gate"
 SUB_SRC="$HERE/subagents"
-ROLES="reviewer refuter security-reviewer"
+ROLES="reviewer refuter security-reviewer verifier"
 MARK=".local-gate-install"
 ALL_TARGETS="claude codex kcode zcode deepseek"
 # Codex, Kimi Code, ZCode and DeepSeek Harness all read ~/.agents/skills,
@@ -269,5 +269,5 @@ for t in $list; do
   echo "  run it with: $(invoke_of "$t")"
 done
 echo
-echo "Done. Commit locally, then run the skill by hand in your tool."
+echo "Done. Run the skill by hand in your tool - nothing has to be committed first."
 echo "The first run creates ~/.agent-review/profiles/<repo>.yml - fill in its checks."

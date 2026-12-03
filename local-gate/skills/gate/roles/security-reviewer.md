@@ -2,7 +2,9 @@
 
 ## 输入（由 /gate 在任务说明里给出）
 
-- 审查范围：BASE 和 TARGET。用 `git -c core.quotePath=false diff BASE TARGET` 读改动。
+- 读改动的方式，二选一：
+  - 已提交的范围：`git -c core.quotePath=false diff BASE TARGET`；
+  - 包含未提交的改动：`git -c core.quotePath=false diff BASE`（和工作区比），再加上一份未跟踪的新文件清单，这些文件整份都算新增。
 - 读代码的方式：工作区，或 `git show TARGET:<路径>`。
 - 变更意图。
 - 项目规则文件的路径：读其中与安全相关的 `failure_modes`，以及 `do_not_report`、`skip_paths`。
