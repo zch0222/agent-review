@@ -13,11 +13,13 @@
 #
 # Subcommands:
 #   range [COMMIT | A..B]            review range and mode; in fix_check mode also writes the fix diff
+#                                    and lists the files that earlier rounds' fixes changed too
 #   changed-lines BASE TARGET        changed line ranges on the TARGET side (file<TAB>start<TAB>end);
 #                                    TARGET may be WORKTREE
 #   in-changed BASE TARGET FILE:LINE ...   is each location inside a changed hunk? (pre-check)
 #   save-state                       keep the work tree state taken by range/relay as the state the
-#                                    handoff was written for (run it when the result is needs_fix)
+#                                    handoff was written for, and archive that handoff (run it when the
+#                                    result is needs_fix, after writing last.json and the handoff)
 #   mark-pass FROM TARGET            record a pass: the commits FROM..TARGET; with TARGET=WORKTREE the
 #                                    uncommitted state instead, recognised once it has been committed
 #   status                           last result, whether HEAD and the work tree passed, the next mode
@@ -53,6 +55,7 @@ REVIEWED="$STATE_DIR/reviewed"      # work tree state the open handoff was writt
 STATES="$STATE_DIR/passed-states"   # passed states that held uncommitted changes
 HANDOFF="$STATE_DIR/handoff.md"
 FIX_DIFF="$STATE_DIR/fix.diff"
+ROUNDS="$STATE_DIR/rounds"          # every round of the open fix loop: rN-handoff.md, rN-fix.diff
 REPO_NAME=$(basename "$TOP")
 PROFILE="${AGENT_REVIEW_HOME:-$HOME/.agent-review}/profiles/$REPO_NAME.yml"
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -235,6 +238,77 @@ write_fix_diff() {  # write_fix_diff OUT: diff from the reviewed state to the wo
   FIX_WRITTEN=yes
 }
 
+# ---- fix rounds ---------------------------------------------------------------
+# Round N is handoff N plus the fix made for it. Keeping every round lets the next
+# check see whether the same place keeps being patched.
+
+open_round() {  # the round last.json is at; 1 when it does not say
+  or_n=$(json_get round)
+  case "$or_n" in ''|0|*[!0-9]*) or_n=1 ;; esac
+  echo "$or_n"
+}
+
+handoff_file() {  # the handoff last.json names, or the default one
+  hf_f=$(json_get handoff)
+  if [ -n "$hf_f" ] && [ -f "$hf_f" ]; then printf '%s\n' "$hf_f"; else printf '%s\n' "$HANDOFF"; fi
+}
+
+text_id() { tr -d '\r' < "$1" | git hash-object --stdin; }   # content id that ignores CR line ends
+
+handoff_revised() {  # is the open round already archived and not checked yet?
+  hr_n=$(open_round)
+  [ "$(json_get result)" = needs_fix ] && [ -f "$REVIEWED/state" ] &&
+    [ -f "$ROUNDS/r$hr_n-handoff.md" ] && [ ! -f "$ROUNDS/r$hr_n-fix.diff" ]
+}
+
+keep_handoff() {  # archive the handoff that was just written; round 1 starts a new fix loop
+  if [ "$(json_get result)" != needs_fix ]; then
+    echo "WARNING=last.json does not say needs_fix, so the handoff was not archived; write last.json first, then run save-state again"
+    return 0
+  fi
+  kh_n=$(open_round)
+  kh_f=$(handoff_file)
+  if [ ! -f "$kh_f" ]; then
+    echo "WARNING=no handoff at $(native "$kh_f"), so round $kh_n was not archived; write it, then run save-state again"
+    return 0
+  fi
+  if [ "$ROUNDS/r$kh_n-fix.diff" -nt "$LAST" ]; then
+    # last.json still names the round that was just checked: archiving now would overwrite its handoff
+    echo "WARNING=round $kh_n has been checked since last.json was written, so the new handoff was not archived; set result and round in last.json first, then run save-state again"
+    return 0
+  fi
+  if [ "$kh_n" = 1 ]; then rm -rf "$ROUNDS"; fi
+  mkdir -p "$ROUNDS" || die "cannot create $ROUNDS"
+  cp "$kh_f" "$ROUNDS/r$kh_n-handoff.md" || die "cannot write $ROUNDS/r$kh_n-handoff.md"
+  echo "ROUND=$kh_n"
+  echo "HANDOFF_SAVED=$(native "$ROUNDS/r$kh_n-handoff.md")"
+}
+
+keep_fix_diff() {  # archive the fix diff of the open round
+  kd_n=$(open_round)
+  mkdir -p "$ROUNDS" || die "cannot create $ROUNDS"
+  cp "$FIX_DIFF" "$ROUNDS/r$kd_n-fix.diff" || die "cannot write $ROUNDS/r$kd_n-fix.diff"
+  # a loop started by an older version of this script has no archived handoff yet
+  kd_f=$(handoff_file)
+  if [ ! -f "$ROUNDS/r$kd_n-handoff.md" ] && [ -f "$kd_f" ]; then cp "$kd_f" "$ROUNDS/r$kd_n-handoff.md"; fi
+}
+
+diff_files() {  # the paths in a fix diff; each header is "diff --git a/PATH b/PATH" with the same PATH twice
+  LC_ALL=C awk '/^diff --git a\// { print substr($0, 14, (length($0) - 16) / 2) }' "$1"
+}
+
+repeat_files() {  # repeat_files N: files round N's fix changed that earlier fixes changed too: PATH<TAB>ROUNDS
+  rf_i=1
+  while [ "$rf_i" -le "$1" ]; do
+    if [ -f "$ROUNDS/r$rf_i-fix.diff" ]; then diff_files "$ROUNDS/r$rf_i-fix.diff" | sed "s/^/$rf_i$TAB/"; fi
+    rf_i=$((rf_i + 1))
+  done | LC_ALL=C awk -F '\t' -v now="$1" '
+    { p = substr($0, length($1) + 2)
+      if (p in seen) seen[p] = seen[p] "," $1; else seen[p] = $1
+      if ($1 == now) cur[p] = 1; else old[p] = 1 }
+    END { for (p in cur) if (p in old) print p "\t" seen[p] }' | LC_ALL=C sort
+}
+
 commit_lines() {  # commit_lines REF COMMIT: the state lines of COMMIT's tree against REF
   gitq diff --raw --no-abbrev --no-renames --no-ext-diff -z "$1" "$2" -- | tr '\0' '\n' | awk '
     NR % 2 { split($0, f, " "); s = substr(f[5], 1, 1); id = f[4]; next }
@@ -366,7 +440,7 @@ cmd_range() {
   compute_range "${1:-}"
   if [ -n "$MATCHED_COMMIT" ]; then promote; fi
   take_snapshot "$CURRENT"
-  if [ "$MODE" = fix_check ]; then write_fix_diff "$FIX_DIFF"; fi
+  if [ "$MODE" = fix_check ]; then write_fix_diff "$FIX_DIFF"; keep_fix_diff; fi
   print_range
 }
 
@@ -382,17 +456,32 @@ print_range() {  # prints the variables set by compute_range or relay_use_task
   if [ "$DIRTY" = no ]; then echo "WORKTREE_CLEAN=yes"; else echo "WORKTREE_CLEAN=no"; fi
   case "$MODE" in
     fix_check|fix_pending)
-      pr_round=$(json_get round)
-      echo "ROUND=${pr_round:-1}"
+      pr_round=$(open_round)
+      echo "ROUND=$pr_round"
+      echo "PLAN=$(json_get plan)"
       echo "LAST_TIER=$(json_get tier)"
       pr_h=$(json_get handoff)
       echo "HANDOFF=${pr_h:-$(native "$HANDOFF")}"
+      pr_saved="$ROUNDS/r$pr_round-handoff.md"
+      pr_f=$(handoff_file)
+      if [ -f "$pr_saved" ] && [ -f "$pr_f" ]; then
+        # the fix session may only fill in the last section of the handoff
+        echo "HANDOFF_SAVED=$(native "$pr_saved")"
+        if [ "$(text_id "$pr_f")" = "$(text_id "$pr_saved")" ]; then echo "HANDOFF_CHANGED=no"; else echo "HANDOFF_CHANGED=yes"; fi
+      fi
       echo "LAST_REPORT=$(json_get report)"
       echo "RELAY=$(json_get relay)"
       if [ "$FIX_WRITTEN" = yes ]; then
         echo "FIX_DIFF=$(native "$FIX_DIFF")"
         echo "FIX_FILES=$FIX_FILES"
         echo "FIX_LINES=$FIX_LINES"
+        # the code before this fix: a file kept in OLD_FILES, otherwise the version in OLD_REF
+        echo "OLD_REF=$(rv_ref)"
+        if [ -d "$REVIEWED/files" ]; then echo "OLD_FILES=$(native "$REVIEWED/files")"; else echo "OLD_FILES="; fi
+        echo "ROUNDS_DIR=$(native "$ROUNDS")"
+        echo "REPEAT_FILES<<EOF"
+        repeat_files "$pr_round"
+        echo "EOF"
       fi ;;
     *)
       pr_to=$TARGET
@@ -453,10 +542,19 @@ cmd_in_changed() {
 
 cmd_save_state() {
   need_head
-  if [ -f "$CURRENT/state" ]; then warn_if_moved; else take_snapshot "$CURRENT"; fi
-  rm -rf "$REVIEWED" && mv "$CURRENT" "$REVIEWED" || die "cannot write $REVIEWED"
+  if [ -f "$CURRENT/state" ]; then
+    warn_if_moved
+  elif ! handoff_revised; then
+    take_snapshot "$CURRENT"
+  fi
+  # A revised handoff keeps the state its round started from: a new one would hide
+  # whatever has been changed since from the next fix diff.
+  if [ -f "$CURRENT/state" ]; then
+    rm -rf "$REVIEWED" && mv "$CURRENT" "$REVIEWED" || die "cannot write $REVIEWED"
+  fi
   echo "REVIEWED=$(native "$REVIEWED")"
   echo "UNCOMMITTED_FILES=$(st_lines "$REVIEWED/state" | awk 'END { print NR }')"
+  keep_handoff
 }
 
 mark_commits() {  # mark_commits FROM TARGET: record the commits FROM..TARGET as passed; sets MARKED
@@ -505,6 +603,7 @@ cmd_status() {
   echo "LAST_RESULT=${r:-none}"
   echo "LAST_MODE=$(json_get mode)"
   echo "LAST_ROUND=$(json_get round)"
+  echo "LAST_PLAN=$(json_get plan)"
   echo "LAST_TARGET=$(json_get target)"
   echo "LAST_REPORT=$(json_get report)"
   if [ "$r" = needs_fix ]; then st_h=$(json_get handoff); echo "HANDOFF=${st_h:-$(native "$HANDOFF")}"; fi
@@ -555,6 +654,7 @@ cmd_paths() {
   echo "REVIEWED=$(native "$REVIEWED")"
   echo "HANDOFF=$(native "$HANDOFF")"
   echo "FIX_DIFF=$(native "$FIX_DIFF")"
+  echo "ROUNDS_DIR=$(native "$ROUNDS")"
   echo "PROFILE=$(native "$PROFILE")"
   if [ -f "$PROFILE" ]; then echo "PROFILE_EXISTS=yes"; else echo "PROFILE_EXISTS=no"; fi
   echo "SKILL_DIR=$(native "$SKILL_DIR")"
